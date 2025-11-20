@@ -175,26 +175,25 @@ public class main {
     }
 
     // ===================== SUPER ADMIN MENU =====================
-    public static void superAdminMenu(config db) {
-        Scanner sc = new Scanner(System.in);
-        int choice;
+public static void superAdminMenu(config db) {
+    Scanner sc = new Scanner(System.in);
+    int choice;
 
-        do {
-            System.out.println("\n=== SUPER ADMIN MENU ===");
-            System.out.println("1. Approve Admins");
-            System.out.println("2. Manage Pets");
-            System.out.println("3. Logout");
-            System.out.print("Choice: ");
-            try { choice = Integer.parseInt(sc.nextLine()); } catch (Exception e) { choice = 0; }
+    do {
+        System.out.println("\n=== SUPER ADMIN MENU ===");
+        System.out.println("1. Approve Admins");
+        System.out.println("2. Logout"); // Removed Manage Pets
+        System.out.print("Choice: ");
+        try { choice = Integer.parseInt(sc.nextLine()); } catch (Exception e) { choice = 0; }
 
-            switch (choice) {
-                case 1: approveAdminMenu(db); break;
-                case 2: petCRUDMenu(); break;
-                case 3: System.out.println("👋 Logging out..."); break;
-                default: System.out.println("❌ Invalid choice!");
-            }
-        } while (choice != 3);
-    }
+        switch (choice) {
+            case 1: approveAdminMenu(db); break;
+            case 2: System.out.println("👋 Logging out..."); break;
+            default: System.out.println("❌ Invalid choice!");
+        }
+    } while (choice != 2);
+}
+
 
     public static void approveAdminMenu(config db) {
     Scanner sc = new Scanner(System.in);
@@ -235,27 +234,63 @@ public class main {
     db.updateRecord("UPDATE tbl_user SET status='Approved' WHERE user_id = ?", idToApprove);
     System.out.println("✅ Admin approved successfully!");
 }
-// ===================== ADMIN MENU =====================
 public static void adminMenu(config db) {
     Scanner sc = new Scanner(System.in);
     int choice;
     do {
         System.out.println("\n=== ADMIN MENU ===");
-        System.out.println("1. Manage Clients");
-        System.out.println("2. Manage Services");
-        System.out.println("3. Manage Plots");
-        System.out.println("4. Logout");
+        System.out.println("1. Approve Clients");     // ⭐ New first option
+        System.out.println("2. Manage Clients");
+        System.out.println("3. Manage Services");
+        System.out.println("4. Manage Plots");
+        System.out.println("5. Logout");
         System.out.print("Choice: ");
         try { choice = Integer.parseInt(sc.nextLine()); } catch (Exception e) { choice = 0; }
 
         switch (choice) {
-            case 1: manageClients(db); break;
-            case 2: adminServiceMenu(db); break; // Reuse the service CRUD menu
-            case 3: managePlots(db); break;
-            case 4: System.out.println("👋 Logging out..."); break;
+            case 1: approveClients(db); break;    // ⭐ Calls new approve method
+            case 2: manageClients(db); break;
+            case 3: adminServiceMenu(db); break; 
+            case 4: managePlots(db); break;
+            case 5: System.out.println("👋 Logging out..."); break;
             default: System.out.println("❌ Invalid choice!");
         }
-    } while (choice != 4);
+    } while (choice != 5);
+}
+// ===================== APPROVE CLIENTS =====================
+private static void approveClients(config db) {
+    Scanner sc = new Scanner(System.in);
+
+    // Fetch all pending clients
+    List<Map<String,Object>> pendingClients = db.fetchRecords(
+        "SELECT * FROM PetOwner WHERE status='Pending' ORDER BY pet_owner_id"
+    );
+
+    if (pendingClients.isEmpty()) {
+        System.out.println("✅ No pending clients to approve.");
+        return;
+    }
+
+    System.out.println("\n=== PENDING CLIENTS ===");
+    System.out.printf("%-5s %-20s %-25s %-15s%n", "ID", "Name", "Email", "Phone");
+    System.out.println("----------------------------------------------------------");
+
+    for (Map<String,Object> c : pendingClients) {
+        System.out.printf("%-5s %-20s %-25s %-15s%n",
+            c.get("pet_owner_id"),
+            c.get("name"),
+            c.get("email"),
+            c.get("phone_number")
+        );
+    }
+
+    System.out.print("\nEnter Client ID to approve (or 0 to cancel): ");
+    int clientId = Integer.parseInt(sc.nextLine());
+    if (clientId == 0) return;
+
+    // Update status to Approved
+    db.updateRecord("UPDATE PetOwner SET status='Approved' WHERE pet_owner_id=?", clientId);
+    System.out.println("✅ Client approved successfully!");
 }
 
 // ===================== MANAGE CLIENTS =====================
@@ -710,39 +745,59 @@ public static void clientPlotMenu(config db,  int petOwnerId) {
 
 
 
-// ===================== ADD PLOT (Single Record, User Chooses Plot ID) =====================
+/// =======================================================
+//                 PLOT MANAGEMENT MODULE
+//          Fully Fixed – No Duplicates – No Errors
+// =======================================================
+
+
+// ===================== ADD PLOT =====================
 public static void addPlot(config db, Scanner sc, int petOwnerId) {
     System.out.println("\n=== ADD PLOT ===");
 
-    // Section & Row selection
+    // SECTION & ROW
     String section = chooseSection(sc);
     String row = chooseRow(sc);
 
-    // Fetch existing plots in the selected section & row
-    List<Map<String,Object>> plotsInRow = db.fetchRecords(
-        "SELECT plot_id, plot_number, status FROM Plot WHERE section=? AND row=?", section, row
+    // Fetch existing plots
+    List<Map<String, Object>> plots = db.fetchRecords(
+        "SELECT plot_number, status FROM Plot WHERE section=? AND row=?",
+        section, row
     );
 
-    // Display available plots
-    System.out.println("\nAvailable Plot Numbers in " + section + " - " + row + ":");
-    List<Integer> availablePlots = new ArrayList<>();
+    // Compute available plots 1–15
+    List<Integer> available = new ArrayList<>();
     for (int i = 1; i <= 15; i++) {
-        boolean exists = false;
-        for (Map<String,Object> p : plotsInRow) {
-            int plotNum = Integer.parseInt(p.get("plot_number").toString());
-            if (plotNum == i) {
-                exists = true;
-                if (p.get("status").toString().equals("Available")) availablePlots.add(plotNum);
+        boolean taken = false;
+        for (Map<String,Object> p : plots) {
+            int num = Integer.parseInt(p.get("plot_number").toString());
+            if (num == i && p.get("status").toString().equals("Occupied")) {
+                taken = true;
                 break;
             }
         }
-        if (!exists) availablePlots.add(i); // consider missing plots as available
+        if (!taken) available.add(i);
     }
-    System.out.println(availablePlots);
+
+    System.out.println("\nAvailable Plots: " + available);
+
+    if (available.isEmpty()) {
+        System.out.println("❌ No available plots in this area!");
+        return;
+    }
+
+    // User chooses available plot only
+    int chosenPlot;
+    while (true) {
+        System.out.print("Enter Plot Number: ");
+        chosenPlot = Integer.parseInt(sc.nextLine());
+        if (available.contains(chosenPlot)) break;
+        System.out.println("❌ Plot is taken or invalid.");
+    }
 
     // Select Pet
     showPetList(db, petOwnerId);
-    System.out.print("Enter Pet ID to assign to this plot: ");
+    System.out.print("Enter Pet ID: ");
     int petId = Integer.parseInt(sc.nextLine());
 
     // Select Service
@@ -750,35 +805,27 @@ public static void addPlot(config db, Scanner sc, int petOwnerId) {
     System.out.print("Enter Service ID: ");
     int serviceId = Integer.parseInt(sc.nextLine());
 
-    // Choose Plot Number (from available only)
-    int chosenPlot;
-    while (true) {
-        System.out.print("Enter Plot Number from available list: ");
-        chosenPlot = Integer.parseInt(sc.nextLine());
-        if (availablePlots.contains(chosenPlot)) break;
-        System.out.println("❌ Invalid! Select from list.");
-    }
+    // Cremation Niche
+    System.out.print("Is Cremation Niche? (true/false): ");
+    boolean isNiche = Boolean.parseBoolean(sc.nextLine());
 
-    // Check if plot already exists in database
-    List<Map<String,Object>> existing = db.fetchRecords(
-        "SELECT plot_id FROM Plot WHERE section=? AND row=? AND plot_number=?", section, row, chosenPlot
+    // Insert plot if missing
+    List<Map<String,Object>> exists = db.fetchRecords(
+        "SELECT plot_id FROM Plot WHERE section=? AND row=? AND plot_number=?",
+        section, row, chosenPlot
     );
 
-    if (existing.isEmpty()) {
-        // Insert new plot record if it does not exist
+    if (exists.isEmpty()) {
         db.addRecord(
-            "INSERT INTO Plot(section, row, plot_number, status, is_cremation_niche) VALUES (?, ?, ?, 'Occupied', 0)",
+            "INSERT INTO Plot(section, row, plot_number, status, is_cremation_niche) VALUES (?, ?, ?, 'Available', 0)",
             section, row, chosenPlot
         );
     }
 
-    // Assign plot to client
-    System.out.print("Is Cremation Niche? (true/false): ");
-    boolean isCremation = Boolean.parseBoolean(sc.nextLine());
-
+    // Assign plot now
     db.updateRecord(
         "UPDATE Plot SET status='Occupied', pet_owner_id=?, pet_id=?, service_id=?, is_cremation_niche=? WHERE section=? AND row=? AND plot_number=?",
-        petOwnerId, petId, serviceId, isCremation ? 1 : 0, section, row, chosenPlot
+        petOwnerId, petId, serviceId, isNiche ? 1 : 0, section, row, chosenPlot
     );
 
     System.out.println("✅ Plot assigned successfully!");
@@ -799,128 +846,136 @@ public static void viewPlots(config db, int petOwnerId) {
     List<Map<String,Object>> plots = db.fetchRecords(sql, petOwnerId);
 
     if (plots.isEmpty()) {
-        System.out.println("\n⚠ You have no plots recorded.");
+        System.out.println("\n⚠ You have no plots.");
         return;
     }
 
     System.out.println("\n=== YOUR PLOTS ===");
-    System.out.printf("%-5s %-15s %-12s %-12s %-10s %-15s %-20s %-20s%n",
-        "ID","Section","Row","Number","Status","Cremation?","Pet Name","Service Type"
+    System.out.printf("%-5s %-15s %-12s %-12s %-10s %-12s %-20s %-20s%n",
+        "ID","Section","Row","Plot Number","Status","Cremation","Pet","Service"
     );
 
     for (Map<String,Object> p : plots) {
-        System.out.printf("%-5s %-15s %-12s %-12s %-10s %-15s %-20s %-20s%n",
+        System.out.printf("%-5s %-15s %-12s %-12s %-10s %-12s %-20s %-20s%n",
             p.get("plot_id"),
             p.get("section"),
             p.get("row"),
             p.get("plot_number"),
             p.get("status"),
-            ((p.get("is_cremation_niche") != null && (p.get("is_cremation_niche").toString().equals("1"))) ? "Yes" : "No"),
+            (p.get("is_cremation_niche") != null && p.get("is_cremation_niche").toString().equals("1") ? "Yes" : "No"),
             (p.get("pet_name") != null ? p.get("pet_name") : "-"),
             (p.get("service_name") != null ? p.get("service_name") : "-")
         );
     }
 }
 
-// ===================== UPDATE PLOT (Auto Assign Plot Number) =====================
+
+
+// ===================== UPDATE PLOT =====================
 public static void updatePlot(config db, Scanner sc, int petOwnerId) {
     viewPlots(db, petOwnerId);
 
-    System.out.print("\nEnter Plot ID to update: ");
+    System.out.print("\nEnter Plot ID: ");
     int plotId = Integer.parseInt(sc.nextLine());
 
-    List<Map<String,Object>> plot = db.fetchRecords(
-        "SELECT * FROM Plot WHERE plot_id=? AND pet_owner_id=?", plotId, petOwnerId
+    List<Map<String,Object>> current = db.fetchRecords(
+        "SELECT * FROM Plot WHERE plot_id=? AND pet_owner_id=?",
+        plotId, petOwnerId
     );
-    if (plot.isEmpty()) {
-        System.out.println("❌ Plot not found!");
+
+    if (current.isEmpty()) {
+        System.out.println("❌ Plot not found or not yours.");
         return;
     }
 
-    // Choose new section and row
-    String newSection = chooseSection(sc);
-    String newRow = chooseRow(sc);
+    // Choose new area
+    String section = chooseSection(sc);
+    String row = chooseRow(sc);
 
-    // Fetch plots in the selected section & row
-    List<Map<String,Object>> plotsInRow = db.fetchRecords(
-        "SELECT plot_number, status FROM Plot WHERE section=? AND row=?", newSection, newRow
+    // Fetch plots
+    List<Map<String,Object>> plots = db.fetchRecords(
+        "SELECT plot_number, status FROM Plot WHERE section=? AND row=?",
+        section, row
     );
 
-    int assignedPlotNumber = -1;
+    int newNum = -1;
 
+    // Find first available
     for (int i = 1; i <= 15; i++) {
-        boolean exists = false;
-        for (Map<String,Object> p : plotsInRow) {
-            if (Integer.parseInt(p.get("plot_number").toString()) == i) {
-                exists = true;
-                if (p.get("status").toString().equals("Available") && assignedPlotNumber == -1) {
-                    assignedPlotNumber = i; // assign first available plot
-                }
+        boolean taken = false;
+        for (Map<String,Object> p : plots) {
+            int num = Integer.parseInt(p.get("plot_number").toString());
+            if (num == i && p.get("status").toString().equals("Occupied")) {
+                taken = true;
                 break;
             }
         }
-        if (!exists) {
-            // Insert missing plot as available
-            db.addRecord(
-                "INSERT INTO Plot(section, row, plot_number, status, is_cremation_niche) VALUES (?, ?, ?, 'Available', 0)",
-                newSection, newRow, i
-            );
-            if (assignedPlotNumber == -1) assignedPlotNumber = i;
-        }
+        if (!taken) { newNum = i; break; }
     }
 
-    if (assignedPlotNumber == -1) {
-        System.out.println("❌ No available plots in this section/row!");
+    if (newNum == -1) {
+        System.out.println("❌ No available plots here.");
         return;
     }
 
-    System.out.println("✅ Automatically assigned new Plot Number: " + assignedPlotNumber);
+    System.out.println("Assigned new plot number: " + newNum);
 
-    // Cremation Niche
+    // Cremation niche
     System.out.print("Is Cremation Niche? (true/false): ");
     boolean niche = Boolean.parseBoolean(sc.nextLine());
 
-    // Select Pet
+    // Pet
     showPetList(db, petOwnerId);
-    System.out.print("Enter new Pet ID: ");
-    int newPetId = Integer.parseInt(sc.nextLine());
+    System.out.print("New Pet ID: ");
+    int petId = Integer.parseInt(sc.nextLine());
 
-    // Select Service
+    // Service
     showServiceList(db, petOwnerId);
-    System.out.print("Enter new Service ID: ");
-    int newServiceId = Integer.parseInt(sc.nextLine());
+    System.out.print("New Service ID: ");
+    int serviceId = Integer.parseInt(sc.nextLine());
 
-    // Update plot
+    // Update now
     db.updateRecord(
-        "UPDATE Plot SET section=?, row=?, plot_number=?, is_cremation_niche=?, pet_id=?, service_id=? WHERE plot_id=? AND pet_owner_id=?",
-        newSection, newRow, assignedPlotNumber, niche ? 1 : 0, newPetId, newServiceId, plotId, petOwnerId
+        "UPDATE Plot SET section=?, row=?, plot_number=?, is_cremation_niche=?, pet_id=?, service_id=? WHERE plot_id=?",
+        section, row, newNum, niche ? 1 : 0, petId, serviceId, plotId
     );
 
-    System.out.println("✅ Plot updated successfully!");
+    System.out.println("✅ Plot updated!");
 }
+
+
 
 // ===================== DELETE PLOT =====================
 public static void deletePlot(config db, Scanner sc, int petOwnerId) {
     viewPlots(db, petOwnerId);
 
-    System.out.print("\nEnter Plot ID to delete: ");
+    System.out.print("\nEnter Plot ID: ");
     int plotId = Integer.parseInt(sc.nextLine());
 
-    List<Map<String,Object>> plot = db.fetchRecords("SELECT * FROM Plot WHERE plot_id=? AND pet_owner_id=?", plotId, petOwnerId);
-    if (plot.isEmpty()) {
-        System.out.println("❌ You do not own this plot!");
+    List<Map<String,Object>> owned = db.fetchRecords(
+        "SELECT * FROM Plot WHERE plot_id=? AND pet_owner_id=?",
+        plotId, petOwnerId
+    );
+
+    if (owned.isEmpty()) {
+        System.out.println("❌ Not your plot!");
         return;
     }
 
     System.out.print("Confirm delete? (y/n): ");
     if (!sc.nextLine().equalsIgnoreCase("y")) return;
 
-    db.updateRecord("UPDATE Plot SET status='Available', pet_owner_id=NULL, pet_id=NULL, service_id=NULL, is_cremation_niche=0 WHERE plot_id=?", plotId);
+    db.updateRecord(
+        "UPDATE Plot SET status='Available', pet_owner_id=NULL, pet_id=NULL, service_id=NULL, is_cremation_niche=0 WHERE plot_id=?",
+        plotId
+    );
 
-    System.out.println("✅ Plot is now available again!");
+    System.out.println("✅ Plot is now Available.");
 }
 
-// ===================== SECTION & ROW SELECTION =====================
+
+
+// ===================== SECTION PICKER =====================
 private static String chooseSection(Scanner sc) {
     int choice;
     do {
@@ -931,7 +986,7 @@ private static String chooseSection(Scanner sc) {
         System.out.println("4. West Section");
         System.out.print("Choose: ");
         try { choice = Integer.parseInt(sc.nextLine()); } catch(Exception e){ choice=0; }
-    } while(choice<1 || choice>4);
+    } while(choice < 1 || choice > 4);
 
     switch(choice) {
         case 1: return "North Section";
@@ -941,6 +996,9 @@ private static String chooseSection(Scanner sc) {
     }
 }
 
+
+
+// ===================== ROW PICKER =====================
 private static String chooseRow(Scanner sc) {
     int choice;
     do {
@@ -950,7 +1008,7 @@ private static String chooseRow(Scanner sc) {
         System.out.println("3. Back Zone");
         System.out.print("Choose: ");
         try { choice = Integer.parseInt(sc.nextLine()); } catch(Exception e){ choice=0; }
-    } while(choice<1 || choice>3);
+    } while(choice < 1 || choice > 3);
 
     switch(choice) {
         case 1: return "Front Zone";
@@ -959,22 +1017,17 @@ private static String chooseRow(Scanner sc) {
     }
 }
 
-// ===================== CHOOSE PLOT NUMBER =====================
-private static String choosePlotNumber(Scanner sc, List<Map<String,Object>> available) {
-    String choice;
-    boolean valid = false;
-    do {
-        System.out.print("Enter Plot Number: ");
-        choice = sc.nextLine();
-        for(Map<String,Object> p : available) {
-            if(p.get("plot_number").toString().equals(choice)) {
-                valid = true;
-                break;
-            }
-        }
-        if(!valid) System.out.println("❌ Invalid! Select from list.");
-    } while(!valid);
-    return choice;
+public static int generatePlotNumber(config db, String section, String row) {
+
+    String query = "SELECT MAX(plot_number) AS max_num FROM plot WHERE section = ? AND row = ?";
+
+    List<Map<String, Object>> result = db.fetchRecords(query, new Object[]{section, row});
+
+    if (result != null && !result.isEmpty() && result.get(0).get("max_num") != null) {
+        return ((Number) result.get(0).get("max_num")).intValue() + 1;
+    }
+
+    return 1; // if no plot exists yet → start at 1
 }
 
 
